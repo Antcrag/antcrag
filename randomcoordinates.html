@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>RandomCoordinates</title>
+    <style>
+        /* Reset and full-viewport layout so mobile and desktop browsers never collapse the map */
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #090d16;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            color: #f8fafc;
+        }
+
+        #map {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            width: 100%;
+            height: 100%;
+        }
+
+        /* Minimal top-left floating control bar */
+        .control-pill {
+            position: fixed;
+            top: 12px;
+            left: 12px;
+            z-index: 10;
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            padding: 6px 12px 6px 6px;
+            background: rgba(15, 23, 42, 0.86);
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            border-radius: 9999px;
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+            max-width: calc(100vw - 24px);
+        }
+
+        .new-btn {
+            appearance: none;
+            border: none;
+            background: #10b981;
+            color: #052e16;
+            font-size: 12px;
+            font-weight: 700;
+            padding: 6px 14px;
+            border-radius: 9999px;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: background-color 0.15s ease, transform 0.1s ease;
+        }
+
+        .new-btn:hover {
+            background: #34d399;
+        }
+
+        .new-btn:active {
+            transform: scale(0.96);
+        }
+
+        .new-btn:disabled {
+            opacity: 0.6;
+            cursor: wait;
+        }
+
+        /* Labels toggle switch */
+        .switch-label {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            cursor: pointer;
+            user-select: none;
+            font-size: 12px;
+            font-weight: 600;
+            color: #e2e8f0;
+            white-space: nowrap;
+        }
+
+        .switch {
+            position: relative;
+            display: inline-block;
+            width: 34px;
+            height: 20px;
+            flex-shrink: 0;
+        }
+
+        .switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+
+        .slider {
+            position: absolute;
+            inset: 0;
+            background-color: rgba(255, 255, 255, 0.2);
+            border-radius: 9999px;
+            transition: background-color 0.2s ease;
+        }
+
+        .slider::before {
+            content: "";
+            position: absolute;
+            height: 14px;
+            width: 14px;
+            left: 3px;
+            bottom: 3px;
+            background-color: #f8fafc;
+            border-radius: 50%;
+            transition: transform 0.2s ease;
+        }
+
+        .switch input:checked + .slider {
+            background-color: #10b981;
+        }
+
+        .switch input:checked + .slider::before {
+            transform: translateX(14px);
+        }
+
+        /* Non-intrusive error banner only shown if Maps API fails */
+        .error-banner {
+            display: none;
+            position: fixed;
+            top: 58px;
+            left: 12px;
+            right: 12px;
+            max-width: 420px;
+            z-index: 20;
+            padding: 10px 14px;
+            background: rgba(127, 29, 29, 0.94);
+            border: 1px solid rgba(248, 113, 113, 0.4);
+            border-radius: 12px;
+            font-size: 12px;
+            line-height: 1.4;
+            color: #fef2f2;
+            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Full-screen Satellite Map Container -->
+    <div id="map"></div>
+
+    <!-- Minimal Top-Left Control Bar -->
+    <div class="control-pill">
+        <button id="new-btn" type="button" class="new-btn">New</button>
+        <label class="switch-label" for="labels-toggle">
+            <span class="switch">
+                <input id="labels-toggle" type="checkbox">
+                <span class="slider"></span>
+            </span>
+            <span>Labels</span>
+        </label>
+    </div>
+
+    <!-- Error / Status Notice -->
+    <div id="error-banner" class="error-banner"></div>
+
+    <script>
+        let map = null;
+        let maxZoomService = null;
+
+        // Clean satellite style hiding all labels, roads, and borders
+        const NO_LABELS_STYLE = [
+            { elementType: "labels", stylers: [{ visibility: "off" }] },
+            { featureType: "administrative", stylers: [{ visibility: "off" }] },
+            { featureType: "road", stylers: [{ visibility: "off" }] },
+            { featureType: "transit", stylers: [{ visibility: "off" }] },
+            { featureType: "poi", stylers: [{ visibility: "off" }] }
+        ];
+
+        /**
+         * Displays a status or API error message in the floating banner.
+         */
+        function showError(message) {
+            const banner = document.getElementById("error-banner");
+            if (banner) {
+                banner.textContent = message;
+                banner.style.display = "block";
+            }
+        }
+
+        /**
+         * Generates a random latitude/longitude pair biased away from extreme polar dead zones.
+         */
+        function getRandomLatLng() {
+            const lat = Number((Math.random() * 140 - 70).toFixed(5));
+            const lng = Number((Math.random() * 360 - 180).toFixed(5));
+            return { lat, lng };
+        }
+
+        /**
+         * Switches between pure satellite (no labels) and hybrid (with labels).
+         */
+        function setLabelsEnabled(enabled) {
+            if (!map) return;
+
+            const toggle = document.getElementById("labels-toggle");
+            if (toggle && toggle.checked !== enabled) {
+                toggle.checked = enabled;
+            }
+
+            if (enabled) {
+                map.setOptions({
+                    mapTypeId: "hybrid",
+                    styles: []
+                });
+            } else {
+                map.setOptions({
+                    mapTypeId: "satellite",
+                    styles: NO_LABELS_STYLE
+                });
+            }
+        }
+
+        /**
+         * Finds the maximum available satellite imagery zoom at the target coordinates
+         * (capped at 18z), resets labels to off, and moves the existing map instance there.
+         */
+        function jumpToRandomLocation() {
+            if (!map) return;
+
+            const btn = document.getElementById("new-btn");
+            if (btn) btn.disabled = true;
+
+            // Every new location starts with labels turned off (satellite only)
+            setLabelsEnabled(false);
+
+            const target = getRandomLatLng();
+            const latLngObj = new google.maps.LatLng(target.lat, target.lng);
+
+            const applyLocation = (zoomLevel) => {
+                const safeZoom = Math.max(3, Math.min(18, zoomLevel));
+                map.setCenter(latLngObj);
+                map.setZoom(safeZoom);
+                if (btn) btn.disabled = false;
+            };
+
+            if (maxZoomService) {
+                maxZoomService.getMaxZoomAtLatLng(latLngObj, (response) => {
+                    if (response && response.status === google.maps.MaxZoomStatus.OK) {
+                        applyLocation(response.zoom);
+                    } else {
+                        // Fallback zoom if MaxZoomService returns no data over deep ocean
+                        applyLocation(8);
+                    }
+                });
+            } else {
+                applyLocation(12);
+            }
+        }
+
+        /**
+         * Google Maps API authentication failure hook.
+         */
+        window.gm_authFailure = function () {
+            showError("Google Maps authentication failed. Check your API key restrictions or referrer settings.");
+        };
+
+        /**
+         * Callback invoked automatically once the Maps JavaScript API finishes loading.
+         */
+        window.initMap = function () {
+            try {
+                const initialTarget = getRandomLatLng();
+
+                map = new google.maps.Map(document.getElementById("map"), {
+                    center: initialTarget,
+                    zoom: 10,
+                    mapTypeId: "satellite",
+                    styles: NO_LABELS_STYLE,
+                    disableDefaultUI: true,
+                    zoomControl: true,
+                    gestureHandling: "greedy"
+                });
+
+                maxZoomService = new google.maps.MaxZoomService();
+
+                // Wire up the New button
+                const btn = document.getElementById("new-btn");
+                if (btn) {
+                    btn.addEventListener("click", jumpToRandomLocation);
+                }
+
+                // Wire up the Labels switch
+                const labelsToggle = document.getElementById("labels-toggle");
+                if (labelsToggle) {
+                    labelsToggle.addEventListener("change", (e) => {
+                        setLabelsEnabled(e.target.checked);
+                    });
+                }
+
+                // Immediately jump to the first location using MaxZoomService
+                jumpToRandomLocation();
+            } catch (err) {
+                showError("Failed to initialize map: " + err.message);
+            }
+        };
+    </script>
+
+    <!-- Load Google Maps JavaScript API with initMap callback -->
+    <script async defer
+        src="https://maps.googleapis.com/maps/api/js?key=AIzaSyDS0eb5a1xIE4SyibNqkUkkjNMAyokhO4g&callback=initMap"
+        onerror="showError('Unable to reach Google Maps servers. Please check your network or open in a browser tab.')">
+    </script>
+</body>
+</html>
